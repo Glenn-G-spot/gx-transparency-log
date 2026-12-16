@@ -136,13 +136,24 @@ evidence remain external gates.
 
 ## Automated regression checks
 
-Run `python3 -B -m unittest discover -s tests -v` from the repository root.
+Run `python3 -B tools/gx_run_tests.py` from the repository root.
+The runner discovers the suite once and uses up to four processes, bounded
+by the CPU allocation on Linux. Only isolated mock tests are split by
+method. The real Git/GPG tests share a fixture and stay together.
+Use `--jobs 1` for serial execution in discovery order.
+The runner requires at least 40 distinct tests, including the valid,
+tampered and missing-key GPG cases. Skips, errors, duplicate names and
+missing successes fail the check. New tests are included automatically.
+
 Tests use temporary source fixtures and isolated GPG state. Calendar and Bitcoin
 provider responses are mocked, including unavailable and contradictory evidence;
 no test contacts a configured Bitcoin node or a public proof service. The GPG
 integration tests require `git`, `gpg`, `gpgconf`, and `shasum`.
 
-GitHub Actions runs the same suite on pull requests and pushes to `main`.
+GitHub Actions runs these checks on pull requests and pushes to `main`.
+Manual runs also cross-check the original serial command
+`python3 -B -m unittest discover -s tests -v`. The regression suite checks
+the verification tools. Report the actual proof verdict separately.
 
 ## Result meanings
 
