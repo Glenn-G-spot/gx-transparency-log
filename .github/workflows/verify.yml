@@ -26,5 +26,8 @@ jobs:
           python3 --version
       - name: Check shell syntax
         run: bash -n tools/gx_verify_local.sh
-      - name: Run isolated offline regression suite
+      - name: Run bounded parallel offline checks
+        run: python3 -B tools/gx_run_tests.py
+      - name: Cross-check serial discovery on manual runs
+        if: github.event_name == 'workflow_dispatch'
         run: python3 -B -m unittest discover -s tests -v
