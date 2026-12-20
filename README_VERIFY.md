@@ -155,6 +155,30 @@ Manual runs also cross-check the original serial command
 `python3 -B -m unittest discover -s tests -v`. The regression suite checks
 the verification tools. Report the actual proof verdict separately.
 
+## Daily public verification
+
+`daily.yml` runs at 03:17 UTC and supports manual dispatch on `main`.
+To reproduce the network check on Linux, use a clean full clone from
+`https://github.com/Glenn-G-spot/gx-transparency-log.git` with tags and run
+`python3 -B tools/gx_daily.py`. It uses the system CA bundle, Python 3.10+,
+Git and OpenSSL. Run it outside a private proof workspace.
+
+The monitor compares 13 files against commit `7d6bbc4`, checks the historical
+r2 tag object, retrieves fresh calendar and Bitcoin data, and evaluates the
+maximum verifier's ledger. The public baseline contains 34 passes, 20 open
+checks and one informational result. The expected evidence verdict is
+`PARTIAL_NOT_VERIFIED` (verifier exit 2). A successful monitoring job confirms
+that baseline. Release remains on hold. Missing sources, altered files, lost
+checks, mismatched totals and changed coverage require review. The job summary
+contains only counts and status. Raw results live in temporary storage.
+
+Run `python3 -B tools/gx_daily.py --check-freshness` from an independent
+scheduler to detect missed checks. It exits 1 when the workflow is disabled,
+GitHub is unreachable, the latest completed scheduled run failed, or its
+creation time is outside the previous 26 hours. Manual runs cannot reset
+this clock. The first scheduled success establishes the initial signal.
+Configure alert delivery on the independent scheduler.
+
 ## Result meanings
 
 The verifier is read-only. Its default profile performs no network fetch; a
