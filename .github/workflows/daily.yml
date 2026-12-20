@@ -3,6 +3,7 @@ name: Daily public verification
 on:
   schedule:
     - cron: '17 3 * * *'
+      timezone: 'Etc/UTC'
   workflow_dispatch:
 
 permissions:
@@ -19,10 +20,31 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Review scheduled starts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B tools/gx_daily.py --schedule-report | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prepare isolated OpenTimestamps client
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          client="$(mktemp -d "$RUNNER_TEMP/gx-ots.XXXXXXXX")"
+          python3 -m venv "$client"
+          if ! "$client/bin/python" -m pip --disable-pip-version-check install -q \
+            --only-binary=:all: --require-hashes --no-cache-dir \
+            -r tools/ots-requirements.txt > /dev/null 2>&1; then
+            echo "::error::Pinned client installation failed"
+            exit 1
+          fi
+          echo "GX_OTS_CLI=$client/bin/ots" >> "$GITHUB_ENV"
       - name: Check public evidence and report partial verification
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail

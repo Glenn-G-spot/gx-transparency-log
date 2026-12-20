@@ -1,6 +1,7 @@
 """Offline regression checks for the public monitor and its freshness signal."""
 
 from datetime import timedelta
+import hashlib
 from pathlib import Path
 import sys
 import unittest
@@ -24,11 +25,13 @@ def ledger():
         "network_fetch_allowed": True,
         "context": {"git": {"head": HEAD}, "local_rpc_allowed": False},
         "checks": [
-            *({"id": key, "status": "PASS"} for key in sorted(daily.REQUIRED)),
+            *({"id": key, "status": "PASS", "details": {
+                "source_bytes": 65, "source_sha256": daily.SOURCE_SHA256}}
+              for key in sorted(daily.REQUIRED)),
             *({"id": key, "status": "NOT_VERIFIED"} for key in sorted(daily.UNRESOLVED)),
             {"id": "index:checkout_coverage", "status": "INFO"},
         ],
-        "counts": {"pass": 34, "not_verified": 20, "fail": 0, "info": 1},
+        "counts": {"pass": 36, "not_verified": 18, "fail": 0, "info": 1},
         "overall": "PARTIAL_NOT_VERIFIED",
     }
 
@@ -72,7 +75,7 @@ class DailyChecks(MonitorTest):
                 daily.check_ledger(ledger(), HEAD, NOW, NOW, code)
         report = ledger()
         report["checks"][0]["status"] = "FAIL"
-        report["counts"].update({"fail": 1, "pass": 33})
+        report["counts"].update({"fail": 1, "pass": 35})
         with self.assertRaises(daily.Alert):
             daily.check_ledger(report, HEAD, NOW, NOW, 2)
 
@@ -105,6 +108,41 @@ class DailyChecks(MonitorTest):
             with self.assertRaises(daily.Alert):
                 daily.check_public()
             run.assert_not_called()
+
+    def test_issue_source_has_exactly_one_line_feed(self):
+        source = b"a" * 64 + b"\n"
+        issue = dict(number=1, html_url=f"https://github.com/{daily.REPOSITORY}/issues/1",
+                     body="GX_MERKLE_ROOT\r\n" + "a" * 64 + "\r\n")
+        with patch.object(daily, "SOURCE_SHA256", hashlib.sha256(source).hexdigest()):
+            self.assertEqual(daily.timestamp_source(issue), source)
+            for body in ("", "GX_MERKLE_ROOT", issue["body"] * 2, "GX_MERKLE_ROOT\n" + "b"*64,
+                         "GX_MERKLE_ROOT\n" + "a"*64 + " ", "GX_MERKLE_ROOT\n" + "A"*64):
+                with self.subTest(body=body), self.assertRaises(daily.Alert):
+                    daily.timestamp_source(dict(issue, body=body))
+            with self.assertRaises(daily.Alert):
+                daily.timestamp_source(dict(issue, number=2))
+
+    def test_binding_claim_needs_matching_source(self):
+        for field, value in (("source_bytes", 64), ("source_sha256", "0" * 64)):
+            report = ledger()
+            row = next(r for r in report["checks"] if r["id"].endswith(":content_binding"))
+            row["details"][field] = value
+            with self.assertRaises(daily.Alert):
+                daily.check_ledger(report, HEAD, NOW, NOW, 2)
+
+    def test_supplement_never_counts_a_check_twice_or_proves_own_node(self):
+        daily.report_supplement(daily.HISTORY, True)
+        daily.print.assert_called_once_with("Passed 39 · Open 15 · Failed 0 · Informational 1")
+        daily.print.reset_mock()
+        daily.report_supplement(set(), False)
+        daily.print.assert_any_call("Passed 36 · Open 18 · Failed 0 · Informational 1")
+        daily.print.assert_any_call("::warning::Supplemental checks still open: 3")
+        for extra in ({"opentimestamps:local_full_node"}, {"opentimestamps:official_client"},
+                      {"rfc3161:digicert:content_binding"}, {"gpg:git_tag"}):
+            with self.assertRaises(daily.Alert):
+                daily.report_supplement(extra, False)
+        with self.assertRaises(daily.Alert):
+            daily.report_supplement(set(), "unverified")
 
 
 class ScheduleChecks(MonitorTest):
@@ -144,4 +182,25 @@ class ScheduleChecks(MonitorTest):
                     else:
                         with self.assertRaises(daily.Alert):
                             daily.check_freshness()
-                    api.assert_called_with("/runs/100/attempts/2/jobs")
+                api.assert_called_with("/actions/runs/100/attempts/2/jobs")
+
+    def test_delayed_yesterday_cannot_cover_today(self):
+        yesterday = dict(self.success, created_at="2026-02-19T07:00:00Z")
+        daily.check_schedule([yesterday], NOW + timedelta(hours=2))
+        with self.assertRaisesRegex(daily.Alert, "missing"):
+            daily.check_schedule([yesterday], NOW + timedelta(hours=2, seconds=1))
+        daily.check_schedule([yesterday, self.success], NOW + timedelta(hours=3))
+
+    def test_coverage_excludes_manual_starts_and_pre_activation_slots(self):
+        now = NOW + timedelta(hours=3)
+        rows = [dict(self.success, event="workflow_dispatch"), dict(self.success, head_branch="test")]
+        self.assertEqual(daily.missing_starts(rows, NOW - timedelta(minutes=55), now), 1)
+        self.assertEqual(daily.missing_starts(rows, NOW + timedelta(minutes=1), now), 0)
+        self.assertEqual(daily.missing_starts(rows, NOW - timedelta(days=14), now), 7)
+
+    def test_later_success_does_not_hide_a_gap_or_count_duplicates(self):
+        created = NOW - timedelta(days=1, minutes=1)
+        now = NOW + timedelta(hours=3)
+        self.assertEqual(daily.missing_starts([self.success]*2, created, now), 1)
+        late = dict(self.success, created_at="2026-02-20T01:00:00Z")
+        self.assertEqual(daily.missing_starts([self.success, late], created, now), 0)
