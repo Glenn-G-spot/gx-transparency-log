@@ -157,26 +157,62 @@ the verification tools. Report the actual proof verdict separately.
 
 ## Daily public verification
 
-`daily.yml` runs at 03:17 UTC and supports manual dispatch on `main`.
-To reproduce the network check on Linux, use a clean full clone from
-`https://github.com/Glenn-G-spot/gx-transparency-log.git` with tags and run
-`python3 -B tools/gx_daily.py`. It uses the system CA bundle, Python 3.10+,
-Git and OpenSSL. Run it outside a private proof workspace.
+`daily.yml` requests one run at 03:17 UTC and supports manual dispatch on
+`main`. GitHub may delay or drop scheduled events. To reproduce the network
+check, use a clean full HTTPS clone of this repository with tags on Linux
+x86_64 with Python 3.12 or 3.14, Git, OpenSSL 3 and the system CA bundle.
+Keep this checkout separate from any private proof workspace.
+
+```bash
+set -euo pipefail
+client="$(mktemp -d)"
+trap 'rm -rf -- "$client"' EXIT
+python3 -m venv "$client"
+"$client/bin/python" -m pip install --only-binary=:all: --require-hashes -r tools/ots-requirements.txt
+GX_OTS_CLI="$client/bin/ots" python3 -B tools/gx_daily.py
+```
 
 The monitor compares 13 files against commit `7d6bbc4`, checks the historical
 r2 tag object, retrieves fresh calendar and Bitcoin data, and evaluates the
-maximum verifier's ledger. The public baseline contains 34 passes, 20 open
-checks and one informational result. The expected evidence verdict is
+maximum verifier's ledger. Two content checks reconstruct the 64 hexadecimal
+characters below `GX_MERKLE_ROOT` in public issue #1 followed by one LF. The
+65 bytes must match the pinned digest and both timestamp imprints. The value
+differs from the standalone Git Merkle root. Its original provenance and
+both timestamp requests remain open.
+
+The public baseline contains 36 passes, 18 open checks and one informational
+result. Up to three additional checks are reported separately from the raw
+ledger, for a combined maximum of 39 passes and 15 open checks.
+
+- Two historical checks fetch four pinned, issuer-signed CRLs from the
+  Internet Archive. They verify the timestamp chains, revocation lists and
+  tokens at signing time. Later retroactive revocations are outside this scope.
+- The pinned OpenTimestamps client checks an attestation through a temporary
+  loopback adapter limited to public Bitcoin reads from PublicNode over HTTPS.
+  The block must agree with the independent public audit. Verification via
+  a personally operated full node remains open.
+
+Unavailable archives or client checks remain open and produce a warning.
+Integrity mismatches stop verification. The expected evidence verdict is
 `PARTIAL_NOT_VERIFIED` (verifier exit 2). A successful monitoring job confirms
 that baseline. Release remains on hold. Missing sources, altered files, lost
 checks, mismatched totals and changed coverage require review. The job summary
 contains only counts and status. Raw results live in temporary storage.
 
+Each execution runs `python3 -B tools/gx_daily.py --schedule-report` to count
+missing starts in the last seven due UTC slots since workflow creation. This
+uses the creation time of each scheduled event on main. A delayed start is
+assigned to the day beginning at 03:17 UTC in which it was recorded. This
+history cannot identify which event GitHub intended after a day-long delay.
+The history warning is independent of the current proof result.
+
 Run `python3 -B tools/gx_daily.py --check-freshness` from an independent
 scheduler to detect missed checks. It exits 1 when the workflow is disabled,
-GitHub is unreachable, the latest completed scheduled run failed, or its
-creation time is outside the previous 26 hours. Manual runs cannot reset
-this clock. The first scheduled success establishes the initial signal.
+GitHub is unreachable, the latest completed scheduled run failed, its
+verification step was skipped, or its creation time is outside the previous
+26 hours. After 05:17 UTC the monitor also requires a completed scheduled
+check created since 03:17 UTC that day. Manual runs cannot reset this
+clock. The first scheduled success establishes the initial signal.
 Configure alert delivery on the independent scheduler.
 
 ## Result meanings
