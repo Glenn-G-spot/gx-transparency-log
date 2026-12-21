@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -71,16 +72,30 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _fetch(path, digest):
+    """Retry a transient outage of the exact replay only. Never retry bad bytes."""
     url = ARCHIVE + path
-    try:
-        with urllib.request.build_opener(_NoRedirect).open(url, timeout=12) as response:
-            _require(response.geturl() == url and response.status == 200, "Unexpected CRL response")
-            return _pinned(response.read(4097), digest)
-    except urllib.error.HTTPError as error:
-        error.close()
-        return None
-    except (OSError, http.client.HTTPException):
-        return None
+    opener = urllib.request.build_opener(_NoRedirect)
+    for delay in (2, 6, None):
+        try:
+            with opener.open(url, timeout=12) as response:
+                _require(response.geturl() == url and response.status == 200, "Unexpected CRL response")
+                return _pinned(response.read(4097), digest)
+        except urllib.error.HTTPError as error:
+            retry_after = (error.headers or {}).get("Retry-After")
+            error.close()
+            if delay is None or error.code not in {408, 500, 502, 503, 504}:
+                return None
+            if retry_after is not None:
+                # Defer long or unrecognised waits to a future check.
+                value = retry_after.strip()
+                if not re.fullmatch(r"[0-9]{1,2}", value) or int(value) > 10:
+                    return None
+                delay = max(delay, int(value))
+        except (OSError, http.client.HTTPException) as error:
+            reason = getattr(error, "reason", error)
+            if delay is None or not isinstance(reason, (TimeoutError, ConnectionError)):
+                return None
+        time.sleep(delay)
 
 
 def _openssl(*args, data=b"", reject=None):

@@ -144,6 +144,22 @@ class DailyChecks(MonitorTest):
         with self.assertRaises(daily.Alert):
             daily.report_supplement(set(), "unverified")
 
+    def test_incomplete_supplement_reports_only_fixed_statuses_and_counts(self):
+        for missing, line in (
+            (41, "Supplemental status · 41 OPEN · 47 PASS · 53 PASS"),
+            (47, "Supplemental status · 41 PASS · 47 OPEN · 53 PASS"),
+            (53, "Supplemental status · 41 PASS · 47 PASS · 53 OPEN"),
+        ):
+            with self.subTest(missing=missing):
+                daily.print.reset_mock()
+                history = {f"rfc3161:{name}:archived_revocation"
+                           for n, name in ((47, "digicert"), (53, "globalsign")) if n != missing}
+                daily.report_supplement(history, missing != 41)
+                self.assertEqual([x.args for x in daily.print.call_args_list], [
+                    ("Passed 38 · Open 16 · Failed 0 · Informational 1",),
+                    ("::warning::Supplemental checks still open: 1",), (line,),
+                ])
+
 
 class ScheduleChecks(MonitorTest):
     success = {"status": "completed", "conclusion": "success", "created_at": STAMP,
@@ -204,3 +220,20 @@ class ScheduleChecks(MonitorTest):
         self.assertEqual(daily.missing_starts([self.success]*2, created, now), 1)
         late = dict(self.success, created_at="2026-02-20T01:00:00Z")
         self.assertEqual(daily.missing_starts([self.success, late], created, now), 0)
+
+    def test_missing_and_late_starts_are_distinct(self):
+        created = NOW - timedelta(days=1, minutes=55)
+        now = NOW + timedelta(hours=12)
+        late = dict(self.success, created_at="2026-02-20T10:52:14Z")
+        ignores = [dict(self.success, event="workflow_dispatch"), dict(self.success, head_branch="test")]
+        self.assertEqual(daily.schedule_counts(ignores + [late, late], created, now), (1, 1))
+        self.assertEqual(daily.schedule_counts([late, self.success], created, now), (1, 0))
+        self.assertEqual(daily.schedule_counts([late], created, NOW + timedelta(hours=3)), (2, 0))
+
+    def test_delay_boundary_matches_the_freshness_grace_period(self):
+        grace = dict(self.success, created_at="2026-02-20T05:17:00Z")
+        late = dict(self.success, created_at="2026-02-20T05:17:01Z")
+        now = NOW + timedelta(hours=4)
+        self.assertEqual(daily.schedule_counts([grace], NOW, now), (0, 0))
+        self.assertEqual(daily.schedule_counts([late], NOW, now), (0, 1))
+        self.assertEqual(daily.schedule_counts([late], NOW, NOW + timedelta(hours=2)), (0, 0))

@@ -192,16 +192,29 @@ ledger, for a combined maximum of 39 passes and 15 open checks.
   The block must agree with the independent public audit. Verification via
   a personally operated full node remains open.
 
+For a timeout, connection interruption, or HTTP 408, 500, 502, 503 or 504,
+the archive reader tries the same URL up to three times in total. It waits
+two and six seconds before the retries. A longer requested delay of up to
+ten seconds takes priority. Other Retry-After formats and longer delays
+defer the check. Redirects, access denials and rate limits get no retries.
+Each successful response must still match its pinned digest and pass
+the signature, chain and signing-time checks. Integrity mismatches stop
+verification.
+
 Unavailable archives or client checks remain open and produce a warning.
-Integrity mismatches stop verification. The expected evidence verdict is
+When coverage drops, the summary includes the three fixed status numbers
+from the 54 checks. Number 41 is the official OpenTimestamps client, 47
+is the historical DigiCert check and 53 is the historical GlobalSign check.
+The expected evidence verdict is
 `PARTIAL_NOT_VERIFIED` (verifier exit 2). A successful monitoring job confirms
 that baseline. Release remains on hold. Missing sources, altered files, lost
 checks, mismatched totals and changed coverage require review. The job summary
 contains only counts and status. Raw results live in temporary storage.
 
 Each execution runs `python3 -B tools/gx_daily.py --schedule-report` to count
-missing starts in the last seven due UTC slots since workflow creation. This
-uses the creation time of each scheduled event on main. A delayed start is
+missing and late starts separately in the last seven due UTC slots since
+workflow creation. The first scheduled event on main sets the start time
+for each slot. A start over two hours late raises a timing warning. A delayed start is
 assigned to the day beginning at 03:17 UTC in which it was recorded. This
 history cannot identify which event GitHub intended after a day-long delay.
 The history warning is independent of the current proof result.

@@ -30,6 +30,7 @@ PROOF = "20260211T192351Z"
 SOURCE_SHA256 = "843bf361a50dc46f15f97ef276df13806e1639568c482ff6ff3c6b71fb6b9ce7"
 ISSUERS = ("digicert", "globalsign")
 HISTORY = {f"rfc3161:{issuer}:archived_revocation" for issuer in ISSUERS}
+SCHEDULE_GRACE = timedelta(hours=2)
 PUBLIC_FILES = (
     *verifier.REQUIRED_FILES,
     "GX_PROOF_INDEX.txt",
@@ -155,6 +156,14 @@ def report_supplement(history, client):
           "Failed 0 · Informational 1")
     if len(extra) != 3:
         print(f"::warning::Supplemental checks still open: {3 - len(extra)}")
+        # Fixed check numbers from the reviewed 54-point profile. Never log
+        # remote responses, identifiers supplied by providers or file contents.
+        supplemental = ((41, "opentimestamps:official_client"),
+                        (47, "rfc3161:digicert:archived_revocation"),
+                        (53, "rfc3161:globalsign:archived_revocation"))
+        print("Supplemental status" + "".join(
+            f" · {number} {'PASS' if check in extra else 'OPEN'}" for number, check in supplemental
+        ))
 
 
 def run_tool(name, *args):
@@ -204,7 +213,7 @@ def check_public():
 def due_slot(now):
     """Use UTC calendar slots so a delayed run cannot mask a later missed day."""
     today = now.replace(hour=3, minute=17, second=0, microsecond=0)
-    return today if now > today + timedelta(hours=2) else today - timedelta(days=1)
+    return today if now > today + SCHEDULE_GRACE else today - timedelta(days=1)
 
 
 def check_schedule(runs, now):
@@ -228,14 +237,27 @@ def github(path):
         return json.loads(data)
 
 
-def missing_starts(runs, created, now):
-    """Count days without a scheduled start, including a gap before a later success."""
+def schedule_counts(runs, created, now):
+    """Count missing and late first starts separately for each due UTC slot."""
     latest = due_slot(now)
     starts = [utc(run["created_at"]) for run in runs
               if run["event"] == "schedule" and run["head_branch"] == "main"]
-    slots = [latest - timedelta(days=n) for n in range(7)]
-    return sum(not any(slot <= start < slot + timedelta(days=1) and start <= now
-                       for start in starts) for slot in slots if slot >= created)
+    missed = late = 0
+    for n in range(7):
+        slot = latest - timedelta(days=n)
+        if slot < created:
+            break
+        first = min((s for s in starts if slot <= s < slot + timedelta(days=1) and s <= now),
+                    default=None)
+        if first is None:
+            missed += 1
+        elif first > slot + SCHEDULE_GRACE:
+            late += 1
+    return missed, late
+
+
+def missing_starts(runs, created, now):
+    return schedule_counts(runs, created, now)[0]
 
 
 def report_schedule():
@@ -244,8 +266,9 @@ def report_schedule():
     require(meta["state"] == "active", "Daily workflow disabled")
     runs = github(workflow + "/runs?event=schedule&branch=main&per_page=100")
     created = datetime.fromisoformat(meta["created_at"].replace("Z", "+00:00"))
-    missed = missing_starts(runs["workflow_runs"], created, datetime.now(timezone.utc))
+    missed, late = schedule_counts(runs["workflow_runs"], created, datetime.now(timezone.utc))
     print(f"{'::warning::' if missed else ''}Missing scheduled starts in the last seven due slots: {missed}")
+    print(f"{'::warning::' if late else ''}Scheduled starts over two hours late in the last seven due slots: {late}")
 
 
 def check_freshness():
