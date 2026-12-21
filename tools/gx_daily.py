@@ -203,7 +203,7 @@ def check_public():
         check_ledger(report, head, started, datetime.now(timezone.utc), code)
         require(report["context"]["opentimestamps"]["evidence_sha256"] == hashlib.sha256(raw).hexdigest(),
                 "Timestamp audit mismatch")
-        history = gx_timestamp_history.verify_history(ROOT, source)
+        history = gx_timestamp_history.verify_history(ROOT, source, report=True)
         client = gx_public_ots.verify_client(ROOT, ots)
         require(check_checkout() == head, "Checkout changed during verification")
         report_supplement(history, client)

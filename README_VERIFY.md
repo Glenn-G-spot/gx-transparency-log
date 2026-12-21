@@ -193,15 +193,22 @@ ledger, for a combined maximum of 39 passes and 15 open checks.
   a personally operated full node remains open.
 
 For a timeout, connection interruption, or HTTP 408, 500, 502, 503 or 504,
-the archive reader tries the same URL up to three times in total. It waits
-two and six seconds before the retries. A longer requested delay of up to
-ten seconds takes priority. Other Retry-After formats and longer delays
+the archive reader tries the same URL up to four times in total. It waits
+2, 6 and 12 seconds before retries and allows socket timeouts of 12, 16,
+22 and 25 seconds. Each list has a 75-second retry window. A retry needs
+at least eight seconds left and its timeout is capped at the time remaining.
+This window governs new attempts, not the duration of a complete transfer.
+Requested delays up to ten seconds can extend the pause. Other
+Retry-After formats and longer delays
 defer the check. Redirects, access denials and rate limits get no retries.
 Each successful response must still match its pinned digest and pass
 the signature, chain and signing-time checks. Integrity mismatches stop
 verification.
 
-Unavailable archives or client checks remain open and produce a warning.
+Archive statistics count digest-matched downloads, retries, HTTP errors,
+timeouts and other transport errors. A downloaded list alone does not
+establish a valid signature or historical coverage. Unavailable archives
+or client checks remain open and produce a warning.
 When coverage drops, the summary includes the three fixed status numbers
 from the 54 checks. Number 41 is the official OpenTimestamps client, 47
 is the historical DigiCert check and 53 is the historical GlobalSign check.

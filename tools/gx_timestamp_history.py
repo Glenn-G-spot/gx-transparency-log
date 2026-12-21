@@ -4,6 +4,7 @@ An unavailable archive leaves the corresponding claim open. These checks do
 not cover later retroactive revocations or the provenance of the requests.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -20,6 +21,11 @@ import urllib.request
 SOURCE_SHA256 = "843bf361a50dc46f15f97ef276df13806e1639568c482ff6ff3c6b71fb6b9ce7"
 STEM = "GX_MERKLE_SUPER_COMBINED_20260211T192351Z.txt"
 ARCHIVE = "https://web.archive.org/web/"
+# Per-list socket timeout and pause before a possible next attempt. Slow
+# replays get more time without scheduling an unbounded series of requests.
+ATTEMPTS = ((12, 2), (16, 6), (22, 12), (25, None))
+RETRY_WINDOW = 75
+MIN_REQUEST = 8
 
 
 @dataclass(frozen=True)
@@ -71,16 +77,26 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _fetch(path, digest):
+def _fetch(path, digest, counts=None):
     """Retry a transient outage of the exact replay only. Never retry bad bytes."""
     url = ARCHIVE + path
     opener = urllib.request.build_opener(_NoRedirect)
-    for delay in (2, 6, None):
+    counts = Counter() if counts is None else counts
+    deadline = time.monotonic() + RETRY_WINDOW
+    for attempt, (timeout, delay) in enumerate(ATTEMPTS):
+        remaining = deadline - time.monotonic()
+        if remaining < MIN_REQUEST:
+            return None
+        if attempt:
+            counts["retries"] += 1
         try:
-            with opener.open(url, timeout=12) as response:
+            with opener.open(url, timeout=min(timeout, remaining)) as response:
                 _require(response.geturl() == url and response.status == 200, "Unexpected CRL response")
-                return _pinned(response.read(4097), digest)
+                data = _pinned(response.read(4097), digest)
+            counts["downloads"] += 1
+            return data
         except urllib.error.HTTPError as error:
+            counts["http"] += 1
             retry_after = (error.headers or {}).get("Retry-After")
             error.close()
             if delay is None or error.code not in {408, 500, 502, 503, 504}:
@@ -93,8 +109,11 @@ def _fetch(path, digest):
                 delay = max(delay, int(value))
         except (OSError, http.client.HTTPException) as error:
             reason = getattr(error, "reason", error)
+            counts["timeouts" if isinstance(reason, TimeoutError) else "transport"] += 1
             if delay is None or not isinstance(reason, (TimeoutError, ConnectionError)):
                 return None
+        if time.monotonic() + delay + MIN_REQUEST > deadline:
+            return None
         time.sleep(delay)
 
 
@@ -174,18 +193,24 @@ def _verify(issuer, token, body, lists, tmp):
     verify_token(body[:-1], crls, b"message imprint mismatch")
 
 
-def verify_history(repo: Path, source: Path) -> set[str]:
+def verify_history(repo: Path, source: Path, *, report=False) -> set[str]:
     """Return only the IDs with authenticated, complete historical CRL coverage."""
     if not source.is_file():
         return set()
     body = _pinned(source.read_bytes(), SOURCE_SHA256)
     passed = set()
+    counts = Counter()
     for label, issuer in ISSUERS.items():
         token = _pinned((repo / f"{STEM}.{label}.tsr").read_bytes(), issuer.response_sha256)
-        lists = [_fetch(path, digest) for path, digest in issuer.lists]
+        lists = [_fetch(path, digest, counts) for path, digest in issuer.lists]
         if None in lists:
             continue
         with tempfile.TemporaryDirectory(prefix="gx-crl-") as directory:
             _verify(issuer, token, body, lists, Path(directory))
         passed.add(f"rfc3161:{label}:archived_revocation")
+    if report:
+        # Fixed count labels only. Never include remote strings or payloads.
+        print(f"Archive downloads {counts['downloads']}/4 · Retries {counts['retries']} · "
+              f"HTTP errors {counts['http']} · Timeouts {counts['timeouts']} · "
+              f"Other transport errors {counts['transport']}")
     return passed
